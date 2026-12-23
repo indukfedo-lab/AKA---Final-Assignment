@@ -125,7 +125,7 @@ Kompleksitas waktu:
 
 Data diurutkan menggunakan Merge Sort rekursif buatan sendiri. Kompleksitas waktu Merge Sort adalah O(n log n). `Array.sort()` dan fungsi pencarian bawaan tidak digunakan untuk kedua algoritma inti maupun sorting.
 
-Waktu sorting awal diukur terpisah (`sortingTimeMs` dan `binarySortMs`). Waktu yang ditampilkan sebagai *search time* hanya mengukur pemanggilan algoritma pencarian, bukan fetch dataset, grouping, sorting, atau render UI.
+Waktu sorting awal diukur terpisah (`sortingTimeMs` dan `binarySortMs`). Pada panel pencarian, waktu satu pencarian ditampilkan sebagai rata-rata dari tiga batch pengukuran. Setiap batch mengulang pemanggilan algoritma sebanyak 500–25.000 kali secara adaptif berdasarkan jumlah perbandingan pada satu pencarian, setelah 100 warm-up. Hasil per satu pencarian dihitung dari durasi batch dibagi jumlah pengulangannya, lalu median dari tiga batch digunakan. Pengukuran tidak mencakup fetch dataset, grouping, sorting, atau render UI. Jumlah perbandingan yang ditampilkan tetap berasal dari satu pencarian aktual, bukan dijumlahkan dari seluruh pengulangan waktu.
 
 ## 6. Strategy Pattern
 
