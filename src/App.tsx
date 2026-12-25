@@ -31,14 +31,42 @@ function formatCurrency(value: number): string {
   }).format(value);
 }
 
-function formatDuration(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return "Below timer resolution";
+function formatSearchDuration(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) {
+    return "Below timer resolution";
+  }
 
   const microseconds = value * 1000;
-  if (microseconds < 0.0005) return "< 0.001 µs";
-  if (value < 0.001) return `${microseconds.toFixed(3)} µs/search`;
-  if (value < 1) return `${value.toFixed(4)} ms/search`;
+
+  if (microseconds < 0.0005) {
+    return "< 0.001 µs/search";
+  }
+
+  if (value < 0.001) {
+    return `${microseconds.toFixed(3)} µs/search`;
+  }
+
+  if (value < 1) {
+    return `${value.toFixed(4)} ms/search`;
+  }
+
   return `${value.toFixed(3)} ms/search`;
+}
+
+function formatMilliseconds(value: number): string {
+  if (!Number.isFinite(value) || value < 0) {
+    return "N/A";
+  }
+
+  return `${value.toFixed(3)} ms`;
+}
+
+function formatBenchmarkDuration(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) {
+    return "Below timer resolution";
+  }
+
+  return `${(value * 1000).toFixed(3)} µs/search`;
 }
 
 function App() {
@@ -256,7 +284,7 @@ function App() {
           />
           <MetricCard
             label="BINARY SORT SETUP"
-            value={formatDuration(dataset.sortingTimeMs)}
+            value={formatMilliseconds(dataset.sortingTimeMs)}
             detail="Biaya sorting awal, diukur terpisah"
             icon="↕"
           />
@@ -401,7 +429,7 @@ function SearchPage({
             <div className="algorithm-hint">
               {mode === "linear"
                 ? "Memeriksa data secara berurutan dari awal hingga Order ID ditemukan."
-                : `Data telah diurutkan dengan Merge Sort sebelum pencarian. Biaya sorting awal: ${formatDuration(dataset.sortingTimeMs)} (tidak dihitung dalam waktu pencarian).`}
+                : `Data telah diurutkan dengan Merge Sort sebelum pencarian. Biaya sorting awal: ${formatMilliseconds(dataset.sortingTimeMs)} (tidak dihitung dalam waktu pencarian).`}
             </div>
             <button
               type="submit"
@@ -552,7 +580,7 @@ function SearchPage({
               </div>
               <div>
                 <span>AVG. SEARCH TIME</span>
-                <strong>{formatDuration(result.executionTimeMs)}</strong>
+                <strong>{formatSearchDuration(result.executionTimeMs)}</strong>
               </div>
               <div>
                 <span>COMPLEXITY</span>
@@ -720,11 +748,11 @@ function BenchmarkPage({
                         <td>
                           <strong>{point.size}</strong>
                         </td>
-                        <td>{point.linearMs.toFixed(6)} ms</td>
-                        <td>{point.binaryMs.toFixed(6)} ms</td>
+                        <td>{formatBenchmarkDuration(point.linearMs)}</td>
+                        <td>{formatBenchmarkDuration(point.binaryMs)}</td>
                         <td>{formatNumber(point.linearComparisons, 2)}</td>
                         <td>{formatNumber(point.binaryComparisons, 2)}</td>
-                        <td>{point.binarySortMs.toFixed(4)} ms</td>
+                        <td>{formatMilliseconds(point.binarySortMs)}</td>
                       </tr>
                     ))}
                   </tbody>
