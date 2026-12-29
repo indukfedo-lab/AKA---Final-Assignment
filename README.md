@@ -57,7 +57,7 @@ OrderRecord
     └── profit
 ```
 
-Array hasil pengelpokan asli dipertahankan urutannya untuk **Linear Search**, sedangkan salinan terpisah diurutkan berdasarkan `orderId` menggunakan implementasi **Merge Sort** buatan sendiri untuk **Binary Search**.
+Array hasil pengelompokan asli dipertahankan urutannya untuk **Linear Search**, sedangkan salinan terpisah diurutkan berdasarkan `orderId` menggunakan implementasi **Merge Sort** buatan sendiri untuk **Binary Search**.
 
 ---
 
