@@ -11,6 +11,41 @@ import {
 } from "./searchStrategies";
 
 export const BENCHMARK_SIZES = [100, 250, 400, 600, 800, 1000] as const;
+export const MAX_BENCHMARK_SIZES = 10;
+
+/** Validate and order input sizes without using a built-in sorting function. */
+export function normalizeBenchmarkSizes(
+  sizes: readonly number[],
+  availableOrders: number,
+): number[] {
+  const normalized: number[] = [];
+  const seen = new Set<number>();
+
+  for (const size of sizes) {
+    if (!Number.isInteger(size) || size < 1 || size > availableOrders) {
+      throw new Error(
+        `Ukuran input harus bilangan bulat antara 1 dan ${availableOrders}.`,
+      );
+    }
+    if (seen.has(size)) continue;
+    seen.add(size);
+    if (normalized.length >= MAX_BENCHMARK_SIZES) {
+      throw new Error(
+        `Maksimal ${MAX_BENCHMARK_SIZES} ukuran dalam satu benchmark.`,
+      );
+    }
+
+    // Insert each size in ascending order; no Array.sort() is used.
+    let position = normalized.length;
+    while (position > 0 && normalized[position - 1] > size) {
+      normalized[position] = normalized[position - 1];
+      position -= 1;
+    }
+    normalized[position] = size;
+  }
+
+  return normalized;
+}
 
 const linear = new LinearSearchStrategy();
 const binary = new RecursiveBinarySearchStrategy();
@@ -314,7 +349,7 @@ const SCENARIOS: Array<
     scenario: "average",
     label: "Average Case",
     description:
-      "Rata-rata dihitung dari 24 target yang tersebar merata pada sampel. Waktu dan perbandingan ditampilkan per satu pencarian.",
+      "Rata-rata dihitung dari hingga 24 target yang tersebar merata pada sampel. Waktu dan perbandingan ditampilkan per satu pencarian.",
   },
   {
     scenario: "worst",
@@ -326,9 +361,16 @@ const SCENARIOS: Array<
 
 export function runFullBenchmark(
   orders: OrderRecord[],
+  sizes: readonly number[] = BENCHMARK_SIZES.filter(
+    (size) => size <= orders.length,
+  ),
 ): BenchmarkScenarioResult[] {
-  const availableOrders = orders.length;
-  const usableSizes = BENCHMARK_SIZES.filter((size) => size <= availableOrders);
+  const usableSizes = normalizeBenchmarkSizes(sizes, orders.length);
+  if (usableSizes.length === 0) {
+    throw new Error(
+      "Pilih minimal satu ukuran input untuk menjalankan benchmark.",
+    );
+  }
 
   // Prepare and measure each size once. The same sort setup measurement and
   // sorted sample are reused by Best, Average, and Worst Case.

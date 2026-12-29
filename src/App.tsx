@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { BenchmarkChart } from "./components/BenchmarkChart";
 import { MetricCard } from "./components/MetricCard";
-import { BENCHMARK_SIZES, runFullBenchmark } from "./algorithms/benchmark";
+import {
+  BENCHMARK_SIZES,
+  MAX_BENCHMARK_SIZES,
+  normalizeBenchmarkSizes,
+  runFullBenchmark,
+} from "./algorithms/benchmark";
 import {
   LinearSearchStrategy,
   RecursiveBinarySearchStrategy,
   SearchContext,
 } from "./algorithms/searchStrategies";
 import { prepareDataset } from "./data/prepareDataset";
+import { mergeSortOrders } from "./algorithms/mergeSort";
 import type {
   BenchmarkScenarioResult,
   OrderRecord,
@@ -69,6 +75,23 @@ function formatBenchmarkDuration(value: number): string {
   return `${(value * 1000).toFixed(3)} µs/search`;
 }
 
+type SearchScope = Pick<PreparedDataset, "orders" | "sortedOrders" | "sortingTimeMs">;
+
+// Both strategies receive exactly the same set of orders. A prefix makes the
+// presentation reproducible and keeps smaller samples inside larger samples.
+function prepareSearchScope(dataset: PreparedDataset, size: number): SearchScope {
+  if (!Number.isInteger(size) || size < 1 || size > dataset.orders.length) {
+    throw new RangeError("Invalid search input size.");
+  }
+  if (size === dataset.orders.length) return dataset;
+
+  const orders = dataset.orders.slice(0, size);
+  const start = performance.now();
+  const sortedOrders = mergeSortOrders(orders);
+  const sortingTimeMs = performance.now() - start;
+  return { orders, sortedOrders, sortingTimeMs };
+}
+
 function App() {
   const [dataset, setDataset] = useState<PreparedDataset | null>(null);
   const [loadingError, setLoadingError] = useState("");
@@ -78,6 +101,9 @@ function App() {
   );
   const [mode, setMode] = useState<SearchMode>("linear");
   const [orderIdInput, setOrderIdInput] = useState("");
+  const [searchSizeInput, setSearchSizeInput] = useState("");
+  const [searchScope, setSearchScope] = useState<SearchScope | null>(null);
+  const [searchSizeError, setSearchSizeError] = useState("");
   const [searchResult, setSearchResult] =
     useState<SearchResult<OrderRecord> | null>(null);
   const [searchedOrderId, setSearchedOrderId] = useState("");
@@ -85,6 +111,10 @@ function App() {
     BenchmarkScenarioResult[] | null
   >(null);
   const [isBenchmarking, setIsBenchmarking] = useState(false);
+  const [benchmarkSizes, setBenchmarkSizes] = useState<number[]>([...BENCHMARK_SIZES]);
+  const [customSize, setCustomSize] = useState("");
+  const [sizeError, setSizeError] = useState("");
+  const [benchmarkError, setBenchmarkError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -103,6 +133,9 @@ function App() {
         const prepared = prepareDataset(rows);
         if (!cancelled) {
           setDataset(prepared);
+          setSearchScope(null);
+          setSearchSizeInput(String(prepared.orderCount));
+          setBenchmarkSizes(BENCHMARK_SIZES.filter((size) => size <= prepared.orderCount));
           setOrderIdInput(prepared.orders[0]?.orderId ?? "");
           setLoadingError("");
         }
@@ -133,9 +166,38 @@ function App() {
     [mode],
   );
 
+  const activeSearchScope = searchScope ?? dataset;
+  const activeSearchSize = activeSearchScope?.orders.length ?? 0;
+  const hasPendingSearchSize =
+    !searchSizeInput.trim() || Number(searchSizeInput) !== activeSearchSize;
+
+  function handleSearchSizeChange(value: string) {
+    setSearchSizeInput(value);
+    setSearchSizeError("");
+  }
+
+  function applySearchSize(value: string = searchSizeInput) {
+    if (!dataset) return;
+    const size = Number(value.trim());
+    if (!value.trim() || !Number.isInteger(size) || size < 1 || size > dataset.orderCount) {
+      setSearchSizeError(`Masukkan bilangan bulat antara 1 dan ${formatNumber(dataset.orderCount)}.`);
+      return;
+    }
+
+    if (size !== activeSearchSize) {
+      // Reuse the full dataset's pre-sorted array when restoring the default.
+      // Only prepare a new sample when the applied size actually changes.
+      setSearchScope(size === dataset.orderCount ? null : prepareSearchScope(dataset, size));
+      setSearchResult(null);
+      setSearchedOrderId("");
+    }
+    setSearchSizeInput(String(size));
+    setSearchSizeError("");
+  }
+
   function handleSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!dataset) return;
+    if (!activeSearchScope || hasPendingSearchSize) return;
 
     const target = orderIdInput.trim().toUpperCase();
     if (!target) {
@@ -145,7 +207,9 @@ function App() {
     }
 
     const context = new SearchContext(strategy);
-    const data = mode === "linear" ? dataset.orders : dataset.sortedOrders;
+    const data = mode === "linear"
+      ? activeSearchScope.orders
+      : activeSearchScope.sortedOrders;
     setSearchResult(context.execute(data, target));
     setSearchedOrderId(target);
   }
@@ -155,13 +219,57 @@ function App() {
     setSearchResult(null);
   }
 
-  function handleRunBenchmark() {
+  function updateBenchmarkSizes(nextSizes: readonly number[]) {
     if (!dataset || isBenchmarking) return;
+    setBenchmarkSizes(normalizeBenchmarkSizes(nextSizes, dataset.orderCount));
+    // Old results no longer represent the selected input sizes.
+    setBenchmarkResults(null);
+    setBenchmarkError("");
+    setSizeError("");
+  }
+
+  function handleAddSize(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!dataset || isBenchmarking) return;
+    const size = Number(customSize.trim());
+    if (!customSize.trim() || !Number.isInteger(size) || size < 1 || size > dataset.orderCount) {
+      setSizeError(`Masukkan bilangan bulat antara 1 dan ${formatNumber(dataset.orderCount)}.`);
+      return;
+    }
+    if (benchmarkSizes.includes(size)) {
+      setSizeError("Ukuran input tersebut sudah dipilih.");
+      return;
+    }
+    if (benchmarkSizes.length >= MAX_BENCHMARK_SIZES) {
+      setSizeError(`Maksimal ${MAX_BENCHMARK_SIZES} ukuran dalam satu benchmark.`);
+      return;
+    }
+    updateBenchmarkSizes([...benchmarkSizes, size]);
+    setCustomSize("");
+  }
+
+  function handleRemoveSize(size: number) {
+    updateBenchmarkSizes(benchmarkSizes.filter((value) => value !== size));
+  }
+
+  function handleResetSizes() {
+    if (!dataset || isBenchmarking) return;
+    updateBenchmarkSizes(BENCHMARK_SIZES.filter((size) => size <= dataset.orderCount));
+    setCustomSize("");
+  }
+
+  function handleRunBenchmark() {
+    if (!dataset || isBenchmarking || benchmarkSizes.length === 0) return;
+    const selectedSizes = [...benchmarkSizes];
     setIsBenchmarking(true);
+    setBenchmarkError("");
+    setBenchmarkResults(null);
     // Let React paint the loading state before running the synchronous benchmark.
     window.setTimeout(() => {
       try {
-        setBenchmarkResults(runFullBenchmark(dataset.orders));
+        setBenchmarkResults(runFullBenchmark(dataset.orders, selectedSizes));
+      } catch (error) {
+        setBenchmarkError(error instanceof Error ? error.message : "Benchmark gagal dijalankan.");
       } finally {
         setIsBenchmarking(false);
       }
@@ -203,6 +311,7 @@ function App() {
 
   const foundOrder = searchResult?.record ?? null;
   const duplicateOrders = dataset.multiItemOrderCount;
+  const activeSortTimeMs = activeSearchScope?.sortingTimeMs ?? dataset.sortingTimeMs;
 
   return (
     <div className="app-shell">
@@ -284,8 +393,10 @@ function App() {
           />
           <MetricCard
             label="BINARY SORT SETUP"
-            value={formatMilliseconds(dataset.sortingTimeMs)}
-            detail="Biaya sorting awal, diukur terpisah"
+            value={formatMilliseconds(activePage === "search" ? activeSortTimeMs : dataset.sortingTimeMs)}
+            detail={activePage === "search"
+              ? `Sorting untuk n = ${formatNumber(activeSearchSize)}, diukur terpisah`
+              : "Sorting dataset penuh, diukur terpisah"}
             icon="↕"
           />
         </section>
@@ -297,6 +408,14 @@ function App() {
             onModeChange={handleModeChange}
             orderIdInput={orderIdInput}
             onInputChange={setOrderIdInput}
+            searchSizeInput={searchSizeInput}
+            activeSearchSize={activeSearchSize}
+            activeSortTimeMs={activeSortTimeMs}
+            searchSizeError={searchSizeError}
+            hasPendingSearchSize={hasPendingSearchSize}
+            onSearchSizeChange={handleSearchSizeChange}
+            onApplySearchSize={() => applySearchSize()}
+            onResetSearchSize={() => applySearchSize(String(dataset.orderCount))}
             onSearch={handleSearch}
             result={searchResult}
             searchedOrderId={searchedOrderId}
@@ -308,6 +427,17 @@ function App() {
             isRunning={isBenchmarking}
             onRun={handleRunBenchmark}
             availableOrders={dataset.orderCount}
+            sizes={benchmarkSizes}
+            customSize={customSize}
+            sizeError={sizeError}
+            benchmarkError={benchmarkError}
+            onCustomSizeChange={(value) => {
+              setCustomSize(value);
+              setSizeError("");
+            }}
+            onAddSize={handleAddSize}
+            onRemoveSize={handleRemoveSize}
+            onResetSizes={handleResetSizes}
           />
         )}
 
@@ -328,6 +458,14 @@ interface SearchPageProps {
   onModeChange: (mode: SearchMode) => void;
   orderIdInput: string;
   onInputChange: (value: string) => void;
+  searchSizeInput: string;
+  activeSearchSize: number;
+  activeSortTimeMs: number;
+  searchSizeError: string;
+  hasPendingSearchSize: boolean;
+  onSearchSizeChange: (value: string) => void;
+  onApplySearchSize: () => void;
+  onResetSearchSize: () => void;
   onSearch: (event: FormEvent<HTMLFormElement>) => void;
   result: SearchResult<OrderRecord> | null;
   searchedOrderId: string;
@@ -340,6 +478,14 @@ function SearchPage({
   onModeChange,
   orderIdInput,
   onInputChange,
+  searchSizeInput,
+  activeSearchSize,
+  activeSortTimeMs,
+  searchSizeError,
+  hasPendingSearchSize,
+  onSearchSizeChange,
+  onApplySearchSize,
+  onResetSearchSize,
   onSearch,
   result,
   searchedOrderId,
@@ -358,7 +504,7 @@ function SearchPage({
       <div className="search-layout">
         <section className="search-panel panel">
           <div className="panel-overline">SEARCH CONFIGURATION</div>
-          <form onSubmit={onSearch}>
+          <form onSubmit={onSearch} noValidate>
             <label className="field-label" htmlFor="order-id">
               Order ID
             </label>
@@ -381,6 +527,58 @@ function SearchPage({
                 >
                   ×
                 </button>
+              )}
+            </div>
+
+            <div className="search-size-config">
+              <div className="search-size-heading">
+                <label className="field-label" htmlFor="search-input-size">Input size (n)</label>
+                <button
+                  type="button"
+                  className="search-size-reset"
+                  onClick={onResetSearchSize}
+                  disabled={activeSearchSize === dataset.orderCount && !hasPendingSearchSize}
+                >
+                  Use full dataset
+                </button>
+              </div>
+              <div className="search-size-controls">
+                <input
+                  id="search-input-size"
+                  type="number"
+                  min={1}
+                  max={dataset.orderCount}
+                  step={1}
+                  value={searchSizeInput}
+                  onChange={(event) => onSearchSizeChange(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      onApplySearchSize();
+                    }
+                  }}
+                  aria-invalid={Boolean(searchSizeError)}
+                  aria-describedby="search-size-help"
+                />
+                <button
+                  type="button"
+                  className="button search-size-apply"
+                  onClick={onApplySearchSize}
+                  disabled={!hasPendingSearchSize}
+                >
+                  Apply
+                </button>
+              </div>
+              <p className="search-size-help" id="search-size-help">
+                Rentang: 1–{formatNumber(dataset.orderCount)} pesanan unik.
+                Sampel menggunakan n pesanan pertama dari urutan asli.
+              </p>
+              {searchSizeError && <p className="search-size-error" role="alert">{searchSizeError}</p>}
+              {hasPendingSearchSize && !searchSizeError && (
+                <p className="search-size-pending" role="status">Klik Apply untuk menggunakan ukuran baru.</p>
+              )}
+              {activeSearchSize < dataset.orderCount && (
+                <p className="search-size-notice">Mode sampel aktif. Pesanan di luar sampel tidak akan ditemukan.</p>
               )}
             </div>
 
@@ -429,11 +627,12 @@ function SearchPage({
             <div className="algorithm-hint">
               {mode === "linear"
                 ? "Memeriksa data secara berurutan dari awal hingga Order ID ditemukan."
-                : `Data telah diurutkan dengan Merge Sort sebelum pencarian. Biaya sorting awal: ${formatMilliseconds(dataset.sortingTimeMs)} (tidak dihitung dalam waktu pencarian).`}
+                : `Data telah diurutkan dengan Merge Sort sebelum pencarian. Biaya sorting awal: ${formatMilliseconds(activeSortTimeMs)} (tidak dihitung dalam waktu pencarian).`}
             </div>
             <button
               type="submit"
               className="button button-primary search-submit"
+              disabled={hasPendingSearchSize}
             >
               <span>Run search</span>
               <span aria-hidden="true">→</span>
@@ -441,7 +640,7 @@ function SearchPage({
           </form>
           <div className="search-panel-foot">
             <span>SEARCH SPACE</span>
-            <strong>{formatNumber(dataset.orderCount)} unique Order IDs</strong>
+            <strong>{formatNumber(activeSearchSize)} unique Order IDs</strong>
           </div>
         </section>
 
@@ -558,8 +757,11 @@ function SearchPage({
               <span className="not-found-icon">!</span>
               <strong>Order ID tidak ditemukan</strong>
               <p>
-                Tidak ada transaksi dengan ID <b>{searchedOrderId}</b> pada
-                dataset ini. Periksa kembali penulisan Order ID.
+                Tidak ada transaksi dengan ID <b>{searchedOrderId}</b> dalam
+                {" "}{formatNumber(activeSearchSize)} pesanan yang sedang dicari.
+                {activeSearchSize < dataset.orderCount
+                  ? " ID mungkin berada di luar sampel. Gunakan full dataset untuk memeriksa seluruh pesanan."
+                  : " Periksa kembali penulisan Order ID."}
               </p>
             </div>
           )}
@@ -617,6 +819,14 @@ interface BenchmarkPageProps {
   isRunning: boolean;
   onRun: () => void;
   availableOrders: number;
+  sizes: number[];
+  customSize: string;
+  sizeError: string;
+  benchmarkError: string;
+  onCustomSizeChange: (value: string) => void;
+  onAddSize: (event: FormEvent<HTMLFormElement>) => void;
+  onRemoveSize: (size: number) => void;
+  onResetSizes: () => void;
 }
 
 function BenchmarkPage({
@@ -624,6 +834,14 @@ function BenchmarkPage({
   isRunning,
   onRun,
   availableOrders,
+  sizes,
+  customSize,
+  sizeError,
+  benchmarkError,
+  onCustomSizeChange,
+  onAddSize,
+  onRemoveSize,
+  onResetSizes,
 }: BenchmarkPageProps) {
   return (
     <section className="content-section benchmark-section">
@@ -639,7 +857,7 @@ function BenchmarkPage({
         <button
           className="button button-primary run-benchmark"
           onClick={onRun}
-          disabled={isRunning}
+          disabled={isRunning || sizes.length === 0}
         >
           {isRunning ? (
             <>
@@ -657,7 +875,7 @@ function BenchmarkPage({
       <div className="benchmark-info-grid">
         <div className="benchmark-info-card">
           <span>DATA SIZE (n)</span>
-          <strong>{BENCHMARK_SIZES.join(" · ")}</strong>
+          <strong>{sizes.length ? sizes.map((size) => formatNumber(size)).join(" · ") : "Belum dipilih"}</strong>
           <small>
             {availableOrders.toLocaleString("id-ID")} distinct orders tersedia
             dari dataset asli.
@@ -679,16 +897,85 @@ function BenchmarkPage({
         </div>
       </div>
 
+      <section className="benchmark-config panel" aria-labelledby="benchmark-config-title">
+        <div className="benchmark-config-heading">
+          <div>
+            <span className="section-kicker">BENCHMARK CONFIGURATION</span>
+            <h3 id="benchmark-config-title">Input sizes (n)</h3>
+            <p>Pilih ukuran data untuk menguji kedua algoritma. Enam ukuran default tetap tersedia.</p>
+          </div>
+          <button
+            type="button"
+            className="button benchmark-reset"
+            onClick={onResetSizes}
+            disabled={isRunning}
+          >
+            Reset defaults
+          </button>
+        </div>
+
+        <div className="benchmark-size-list" aria-label="Ukuran input terpilih">
+          {sizes.length === 0 ? (
+            <span className="benchmark-config-help">Belum ada ukuran input. Tambahkan ukuran atau reset default.</span>
+          ) : sizes.map((size) => (
+            <span className="benchmark-size-chip" key={size}>
+              {formatNumber(size)}
+              <button
+                type="button"
+                onClick={() => onRemoveSize(size)}
+                disabled={isRunning}
+                aria-label={`Hapus ukuran ${size}`}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+
+        <form className="benchmark-size-form" onSubmit={onAddSize} noValidate>
+          <div className="benchmark-size-field">
+            <label className="field-label" htmlFor="benchmark-custom-size">Custom input size</label>
+            <input
+              id="benchmark-custom-size"
+              type="number"
+              min={1}
+              max={availableOrders}
+              step={1}
+              value={customSize}
+              onChange={(event) => onCustomSizeChange(event.target.value)}
+              placeholder="Contoh: 1500"
+              disabled={isRunning || sizes.length >= MAX_BENCHMARK_SIZES}
+              aria-invalid={Boolean(sizeError)}
+              aria-describedby={sizeError ? "benchmark-size-error" : "benchmark-size-help"}
+            />
+          </div>
+          <button
+            type="submit"
+            className="button button-primary benchmark-add-size"
+            disabled={isRunning || sizes.length >= MAX_BENCHMARK_SIZES}
+          >
+            + Add size
+          </button>
+        </form>
+        {sizeError && <p id="benchmark-size-error" className="benchmark-config-error" role="alert">{sizeError}</p>}
+        <div className="benchmark-config-foot" id="benchmark-size-help">
+          <span>Rentang: 1–{formatNumber(availableOrders)} pesanan unik. Maksimal {MAX_BENCHMARK_SIZES} ukuran per pengujian.</span>
+          <strong aria-live="polite">{sizes.length} input size{sizes.length === 1 ? "" : "s"} selected</strong>
+        </div>
+      </section>
+
+      {benchmarkError && <p className="benchmark-config-error" role="alert">{benchmarkError}</p>}
+
       {!results ? (
         <div className="benchmark-placeholder panel">
           <div className="benchmark-placeholder-mark">↗</div>
-          <h3>Ready to measure</h3>
+          <h3>{isRunning ? "Running benchmark..." : "Ready to measure"}</h3>
           <p>
             Jalankan benchmark untuk membandingkan Linear Search dan Recursive
-            Binary Search pada enam ukuran data serta tiga skenario pencarian.
+            Binary Search pada ukuran data terpilih serta tiga skenario pencarian.
           </p>
           <div className="benchmark-placeholder-tags">
-            <span>6 DATA SIZES</span>
+            <span>{sizes.length} DATA SIZES</span>
             <span>3 SCENARIOS</span>
             <span>2 ALGORITHMS</span>
           </div>
@@ -698,7 +985,7 @@ function BenchmarkPage({
           <div className="benchmark-result-banner">
             <div>
               <span className="section-kicker">BENCHMARK COMPLETED</span>
-              <strong>18 data points per algorithm</strong>
+              <strong>{results.reduce((total, scenario) => total + scenario.points.length, 0)} data points per algorithm</strong>
               <small>
                 Waktu ditampilkan sebagai rata-rata per satu pencarian. Klik
                 tombol Run benchmark untuk mengulang pengujian.
